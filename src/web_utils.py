@@ -46,6 +46,10 @@ def normalize_url(url: str) -> str:
     return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path, parts.query, ""))
 
 
+def is_fetchable_url(url: str) -> bool:
+    return normalize_url(url).startswith(("http://", "https://"))
+
+
 def dedupe_results(
     results: list[dict[str, Any]],
     seen_urls: Iterable[str] = (),
@@ -54,6 +58,8 @@ def dedupe_results(
     unique: list[dict[str, Any]] = []
     for item in results:
         url = str(item.get("href") or item.get("url") or "")
+        if url and not is_fetchable_url(url):
+            continue
         key = normalize_url(url)
         if key and key in seen:
             continue

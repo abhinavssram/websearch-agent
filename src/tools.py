@@ -99,10 +99,13 @@ def _search_web_sync(query: str, max_results: int) -> list[dict[str, Any]] | str
 
 
 async def search_web(
-    query: Annotated[str, Field(description="Search query string.")],
+    query: Annotated[
+        str,
+        Field(description="Short, plain keyword query (3-6 words). Do not use site:, OR, or quotes."),
+    ],
     max_results: Annotated[int, Field(description="Maximum number of results to return.")] = 10,
 ) -> list[dict[str, Any]] | str:
-    """Search the web for a query and return matching results (title, URL, snippet)."""
+    """Search the web using short plain keywords and return deduplicated results with fetchable http/https URLs (title, URL, snippet)."""
     return await asyncio.to_thread(_search_web_sync, query, max_results)
 
 
