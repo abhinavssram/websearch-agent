@@ -1,5 +1,6 @@
 """Tool schemas and implementations exposed to the agent."""
 
+import asyncio
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -69,11 +70,7 @@ def _to_tool_schema(fn: Callable[..., Any]) -> dict[str, Any]:
 #     raise NotImplementedError("Sandbox execution is not wired up yet.")
 
 
-def search_web(
-    query: Annotated[str, Field(description="Search query string.")],
-    max_results: Annotated[int, Field(description="Maximum number of results to return.")] = 10,
-):
-    """Search the web for a query and return matching results (title, URL, snippet)."""
+def _search_web_sync(query: str, max_results: int) -> list[dict[str, Any]] | str:
     from ddgs import DDGS
     from ddgs.exceptions import DDGSException
 
@@ -101,7 +98,15 @@ def search_web(
         return f"No search results found for '{query}'."
 
 
-def fetch_url(
+async def search_web(
+    query: Annotated[str, Field(description="Search query string.")],
+    max_results: Annotated[int, Field(description="Maximum number of results to return.")] = 10,
+) -> list[dict[str, Any]] | str:
+    """Search the web for a query and return matching results (title, URL, snippet)."""
+    return await asyncio.to_thread(_search_web_sync, query, max_results)
+
+
+async def fetch_url(
     url: Annotated[str, Field(description="HTTP/HTTPS URL to fetch and extract readable text from.")],
     max_chars: Annotated[
         int,
@@ -120,8 +125,8 @@ def fetch_url(
     limit = max(500, min(max_chars, 8000))
     headers = {"User-Agent": "Mozilla/5.0 (compatible; ResearchAgent/1.0)"}
     try:
-        with httpx.Client(timeout=10.0, follow_redirects=True, headers=headers) as client:
-            resp = client.get(normalized)
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers=headers) as client:
+            resp = await client.get(normalized)
             resp.raise_for_status()
             if fetched is not None:
                 fetched.add(normalized)
@@ -138,7 +143,23 @@ def fetch_url(
         return f"Failed to fetch '{normalized}': {exc}. Try another source URL."
 
 
-def hacker_news(
+async def _fetch_hn_item(client: httpx.AsyncClient, item_id: int) -> dict[str, Any] | None:
+    item_resp = await client.get(f"{HN_API_BASE}/item/{item_id}.json")
+    item_resp.raise_for_status()
+    item = item_resp.json()
+    if not item or item.get("deleted") or item.get("dead"):
+        return None
+    return {
+        "id": item.get("id"),
+        "title": item.get("title"),
+        "url": item.get("url") or f"https://news.ycombinator.com/item?id={item_id}",
+        "score": item.get("score"),
+        "by": item.get("by"),
+        "comments": item.get("descendants", 0),
+    }
+
+
+async def hacker_news(
     category: Annotated[
         Literal["top", "new", "best", "ask", "show", "job"],
         Field(description="Hacker News story feed to fetch."),
@@ -154,30 +175,15 @@ def hacker_news(
 
     count = max(1, min(limit, 30))
     try:
-        with httpx.Client(timeout=10.0) as client:
-            ids_resp = client.get(f"{HN_API_BASE}/{category}stories.json")
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            ids_resp = await client.get(f"{HN_API_BASE}/{category}stories.json")
             ids_resp.raise_for_status()
             story_ids: list[int] = ids_resp.json()[:count]
 
-            stories: list[dict[str, Any]] = []
-            for item_id in story_ids:
-                item_resp = client.get(f"{HN_API_BASE}/item/{item_id}.json")
-                item_resp.raise_for_status()
-                item = item_resp.json()
-                if not item or item.get("deleted") or item.get("dead"):
-                    continue
-                stories.append(
-                    {
-                        "id": item.get("id"),
-                        "title": item.get("title"),
-                        "url": item.get("url")
-                        or f"https://news.ycombinator.com/item?id={item_id}",
-                        "score": item.get("score"),
-                        "by": item.get("by"),
-                        "comments": item.get("descendants", 0),
-                    }
-                )
-            return stories
+            items = await asyncio.gather(
+                *(_fetch_hn_item(client, item_id) for item_id in story_ids)
+            )
+            return [item for item in items if item is not None]
     except httpx.HTTPError as exc:
         return f"Hacker News API request failed: {exc}"
 

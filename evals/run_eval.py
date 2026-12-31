@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 import json
 from pathlib import Path
@@ -20,7 +21,7 @@ RESULTS_DIR = Path(__file__).resolve().parent / "results"
 
 def get_agent_response(task):
     start = time.perf_counter()
-    result = run_turn(task["prompt"], recursion_limit=12)
+    result = asyncio.run(run_turn(task["prompt"], recursion_limit=12))
     elapsed_s = round(time.perf_counter() - start, 2)
 
     tools_called = []

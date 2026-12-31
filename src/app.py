@@ -1,4 +1,5 @@
 
+import asyncio
 from collections.abc import Sequence
 from datetime import datetime
 import json
@@ -43,24 +44,24 @@ def _sanitize_output(content: Any) -> str:
     return text
 
 
-def call_llm(state: MessagesState) -> dict[str, list[AIMessage]]:
+async def call_llm(state: MessagesState) -> dict[str, list[AIMessage]]:
     url, api_key, model = get_openrouter_config()
     _emit(
         f"\n[node: call_llm] Calling {model} with {len(state['messages'])} message(s)..."
     )
-    resp = httpx.post(
-        url,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        json={
-            "model": model,
-            "messages": to_openrouter_messages(state["messages"], SYSTEM_PROMPT),
-            "tools": TOOLS_SCHEMA,
-        },
-        timeout=60.0,
-    )
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        resp = await client.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": model,
+                "messages": to_openrouter_messages(state["messages"], SYSTEM_PROMPT),
+                "tools": TOOLS_SCHEMA,
+            },
+        )
     resp.raise_for_status()
 
     msg_data = resp.json()["choices"][0]["message"]
@@ -80,7 +81,15 @@ def call_llm(state: MessagesState) -> dict[str, list[AIMessage]]:
     return {"messages": [ai_message]}
 
 
-def call_tool(state: MessagesState) -> dict[str, list[ToolMessage]]:
+async def _run_single_tool(tc: ToolCall) -> ToolMessage:
+    _emit(f"{tc['name']} {json.dumps(tc['args'], ensure_ascii=False)}")
+    fn = TOOLS_BY_NAME[tc["name"]]
+    result = await fn(**tc["args"])
+    _emit(f"Tool result : {result}", False)
+    return ToolMessage(content=str(result), tool_call_id=tc["id"] or "")
+
+
+async def call_tool(state: MessagesState) -> dict[str, list[ToolMessage]]:
     last_message = state["messages"][-1]
     if not isinstance(last_message, AIMessage):
         return {"messages": []}
@@ -88,17 +97,10 @@ def call_tool(state: MessagesState) -> dict[str, list[ToolMessage]]:
     _emit(
         f"\n[node: call_tool] Executing {len(last_message.tool_calls)} tool call(s)..."
     )
-    tool_messages: list[ToolMessage] = []
-    for tc in last_message.tool_calls:
-        _emit(f"{tc['name']} {json.dumps(tc['args'], ensure_ascii=False)}")
-        fn = TOOLS_BY_NAME[tc["name"]]
-        result = fn(**tc["args"])
-        _emit(f"Tool result : {result}", False)
-        tool_messages.append(
-            ToolMessage(content=str(result), tool_call_id=tc["id"] or "")
-        )
-
-    return {"messages": tool_messages}
+    tool_messages = await asyncio.gather(
+        *(_run_single_tool(tc) for tc in last_message.tool_calls)
+    )
+    return {"messages": list(tool_messages)}
 
 
 builder = StateGraph(MessagesState)
@@ -115,7 +117,7 @@ builder.add_edge("call_tool", "call_llm")
 graph = builder.compile()
 
 
-def run_turn(
+async def run_turn(
     user_input: str,
     messages: Sequence[AnyMessage] | None = None,
     recursion_limit: int = 12,
@@ -127,7 +129,7 @@ def run_turn(
 
     try:
         with tool_session():
-            for chunk in graph.stream(
+            async for chunk in graph.astream(
                 {"messages": history},
                 config={"recursion_limit": recursion_limit},
                 stream_mode="updates",
@@ -156,7 +158,7 @@ def run_turn(
     }
 
 
-def main() -> None:
+async def _async_main() -> None:
     global _LOG_BUFFER
 
     current_time = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
@@ -188,7 +190,7 @@ def main() -> None:
             _emit(f"\n--------------- Turn {turn} ---------------")
             _emit(f"User: {user_input}")
 
-            result = run_turn(user_input, messages)
+            result = await run_turn(user_input, messages)
             messages = result["messages"]
 
             if result["error"]:
@@ -205,6 +207,10 @@ def main() -> None:
         if log_lines:
             logfile.write_text("\n".join(log_lines) + "\n", encoding="utf-8")
             print(f"\nSaved log to {logfile}", flush=True)
+
+
+def main() -> None:
+    asyncio.run(_async_main())
 
 
 if __name__ == "__main__":
