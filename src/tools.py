@@ -83,11 +83,11 @@ def _search_web_sync(query: str, max_results: int) -> list[dict[str, Any]] | str
         except DDGSException:
             pass
 
-        # 2. Fall back to DuckDuckGo or Brave if Google returns no results or errors
+        # 2. Fall back to Brave if Google returns no results or errors
         try:
             fallback_results = ddgs.text(
                 query,
-                backend="duckduckgo,brave",
+                backend="brave",
                 max_results=max_results,
             )
             if fallback_results:
