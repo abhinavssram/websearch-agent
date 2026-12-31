@@ -73,7 +73,9 @@ async def _invoke_llm(
         )
     resp.raise_for_status()
 
-    msg_data = resp.json()["choices"][0]["message"]
+    data = resp.json()
+    msg_data = data["choices"][0]["message"]
+    usage = data.get("usage") or {}
     parsed_tool_calls: list[ToolCall] = [
         ToolCall(
             id=tc["id"],
@@ -85,6 +87,7 @@ async def _invoke_llm(
     return AIMessage(
         content=msg_data.get("content") or "",
         tool_calls=parsed_tool_calls,
+        response_metadata={"usage": usage},
     )
 
 
