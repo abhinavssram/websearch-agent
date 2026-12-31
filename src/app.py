@@ -38,7 +38,7 @@ def _emit(text: str, echo: bool = True) -> None:
 def _sanitize_output(content: Any) -> str:
     text = str(content or "").strip()
     if not text:
-        return "I can't help with that request."
+        return "I can't help with that request, but I'm happy to help answer general questions or gather information."
     if any(name in text for name in TOOLS_BY_NAME):
         return "I can't share internal tool details."
     return text
