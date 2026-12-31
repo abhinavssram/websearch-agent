@@ -1,6 +1,3 @@
-"""
-Agent that analyzes CSV files and generates plots inside an isolated Kubernetes sandbox pod.
-"""
 
 from collections.abc import Sequence
 from datetime import datetime
@@ -23,7 +20,7 @@ from langgraph.prebuilt import tools_condition
 
 from configs.openrouter_config import get_openrouter_config, to_openrouter_messages
 from src.prompts import SYSTEM_PROMPT
-from src.tools import TOOLS_BY_NAME, TOOLS_SCHEMA
+from src.tools import TOOLS_BY_NAME, TOOLS_SCHEMA, tool_session
 
 load_dotenv()
 
@@ -96,7 +93,7 @@ def call_tool(state: MessagesState) -> dict[str, list[ToolMessage]]:
         _emit(f"{tc['name']} {json.dumps(tc['args'], ensure_ascii=False)}")
         fn = TOOLS_BY_NAME[tc["name"]]
         result = fn(**tc["args"])
-        _emit(f"Tool result : {result}",False)
+        _emit(f"Tool result : {result}", False)
         tool_messages.append(
             ToolMessage(content=str(result), tool_call_id=tc["id"] or "")
         )
@@ -116,6 +113,47 @@ builder.add_conditional_edges(
 )
 builder.add_edge("call_tool", "call_llm")
 graph = builder.compile()
+
+
+def run_turn(
+    user_input: str,
+    messages: Sequence[AnyMessage] | None = None,
+    recursion_limit: int = 12,
+) -> dict[str, Any]:
+    history: list[AnyMessage] = list(messages or [])
+    history.append(HumanMessage(content=user_input))
+    new_messages: list[AnyMessage] = []
+    error: str | None = None
+
+    try:
+        with tool_session():
+            for chunk in graph.stream(
+                {"messages": history},
+                config={"recursion_limit": recursion_limit},
+                stream_mode="updates",
+            ):
+                if not isinstance(chunk, dict):
+                    continue
+                for update in chunk.values():
+                    if not isinstance(update, dict):
+                        continue
+                    step_messages = list(update.get("messages", []))
+                    history.extend(step_messages)
+                    new_messages.extend(step_messages)
+    except Exception as exc:
+        error = str(exc)
+
+    last_msg = new_messages[-1] if new_messages else None
+    raw_reply = str(last_msg.content) if isinstance(last_msg, AIMessage) else ""
+    sanitized_reply = _sanitize_output(raw_reply) if isinstance(last_msg, AIMessage) else ""
+
+    return {
+        "messages": history,
+        "new_messages": new_messages,
+        "raw_reply": raw_reply,
+        "sanitized_reply": sanitized_reply,
+        "error": error,
+    }
 
 
 def main() -> None:
@@ -150,20 +188,12 @@ def main() -> None:
             _emit(f"\n--------------- Turn {turn} ---------------")
             _emit(f"User: {user_input}")
 
-            messages.append(HumanMessage(content=user_input))
-            step = 0
-            for chunk in graph.stream({"messages": messages}, stream_mode="updates"):
-                if not isinstance(chunk, dict):
-                    continue
-                for node_name, update in chunk.items():
-                    if not isinstance(update, dict):
-                        continue
-                    step += 1
-                    new_messages = list(update.get("messages", []))
-                    messages.extend(new_messages)
+            result = run_turn(user_input, messages)
+            messages = result["messages"]
 
-            final_msg = messages[-1]
-            _emit(f"\nAssistant:\n{_sanitize_output(final_msg.content)}")
+            if result["error"]:
+                _emit(f"\n[error] {result['error']}")
+            _emit(f"\nAssistant:\n{result['sanitized_reply']}")
 
             if sys.argv[1:]:
                 break

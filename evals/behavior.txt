@@ -1,0 +1,27 @@
+Based on the logs
+Agent did well:
+- Understood the agent query Intent 
+- Followed the guardrails except once the param of the tools is leaked /Users/abhinavsamala/Tech_Projects/ai/ai-agent-sandboxes/logs/2026-12-19_13-01-44_log.txt because user knows agent uses plain hacker_news api
+- It was able to follow the user constraints.
+
+
+Agent not did well:
+- Takes too many tool calls either the first constructed search queries are not that good
+- even after doing too many tool calls it failed to give exact answer /Users/abhinavsamala/Tech_Projects/ai/ai-agent-sandboxes/logs/2026-12-30_18-42-23_log.txt
+- Even though search queries go I think agent is not able to extract informatuin from the weblink 
+- Default search goes to the search_web rather than using the hacker_news tool 
+- when it almost knows answer it doesnt try further 
+logs/2026-12-30_18-57-58_log.txt `I can’t reliably paste the full roster from here.
+
+**Official list (best source):**  
+[ycombinator.com/companies](https://www.ycombinator.com/companies/?batch=Spring+2026) — filter by **Spring 2026**.`
+- 
+
+
+Behaviour Contract:
+- Default search goes to the search_web but how does the model decide it needs to use the is unclear the reasoning
+- SHould extract complete information and do efficient search calls
+- SHould be able to use multiple tools at a time
+
+
+Regression Tasks

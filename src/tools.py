@@ -1,11 +1,42 @@
 """Tool schemas and implementations exposed to the agent."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 import inspect
 from typing import Annotated, Any, Literal
 
 import httpx
 from pydantic import Field, create_model
+
+from src.web_utils import dedupe_results, html_to_text, normalize_url
+
+_FETCHED_URLS: ContextVar[set[str] | None] = ContextVar("fetched_urls", default=None)
+_SEEN_SEARCH_URLS: ContextVar[set[str] | None] = ContextVar("seen_search_urls", default=None)
+
+
+@contextmanager
+def tool_session() -> Iterator[None]:
+    fetched_token = _FETCHED_URLS.set(set())
+    search_token = _SEEN_SEARCH_URLS.set(set())
+    try:
+        yield
+    finally:
+        _FETCHED_URLS.reset(fetched_token)
+        _SEEN_SEARCH_URLS.reset(search_token)
+
+
+def _record_and_dedupe_search(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen = _SEEN_SEARCH_URLS.get()
+    if seen is None:
+        return dedupe_results(results)
+    unique = dedupe_results(results, seen)
+    for item in unique:
+        url = str(item.get("href") or item.get("url") or "")
+        key = normalize_url(url)
+        if key:
+            seen.add(key)
+    return unique
 
 HN_API_BASE = "https://hacker-news.firebaseio.com/v0"
 HN_CATEGORIES = ("top", "new", "best", "ask", "show", "job")
@@ -51,7 +82,7 @@ def search_web(
         try:
             google_results = ddgs.text(query, backend="google", max_results=max_results)
             if google_results:
-                return google_results
+                return _record_and_dedupe_search(google_results)
         except DDGSException:
             pass
 
@@ -63,11 +94,48 @@ def search_web(
                 max_results=max_results,
             )
             if fallback_results:
-                return fallback_results
+                return _record_and_dedupe_search(fallback_results)
         except DDGSException as exc:
             return f"Search failed or returned no results for '{query}': {exc}"
 
         return f"No search results found for '{query}'."
+
+
+def fetch_url(
+    url: Annotated[str, Field(description="HTTP/HTTPS URL to fetch and extract readable text from.")],
+    max_chars: Annotated[
+        int,
+        Field(description="Maximum characters of extracted text to return (500 to 8000)."),
+    ] = 4000,
+) -> str:
+    """Fetch a webpage URL and return cleaned readable text (truncated to max_chars)."""
+    normalized = normalize_url(url)
+    if not normalized.startswith(("http://", "https://")):
+        return f"Invalid URL '{url}': only http:// and https:// URLs are supported."
+
+    fetched = _FETCHED_URLS.get()
+    if fetched is not None and normalized in fetched:
+        return f"Skipped duplicate URL '{url}' (already fetched in this session)."
+
+    limit = max(500, min(max_chars, 8000))
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; ResearchAgent/1.0)"}
+    try:
+        with httpx.Client(timeout=10.0, follow_redirects=True, headers=headers) as client:
+            resp = client.get(normalized)
+            resp.raise_for_status()
+            if fetched is not None:
+                fetched.add(normalized)
+            content_type = resp.headers.get("content-type", "").lower()
+            if "html" in content_type or not content_type:
+                text = html_to_text(resp.text, max_chars=limit)
+            elif "text" in content_type or "json" in content_type:
+                raw = resp.text.strip()
+                text = raw[:limit] + ("\n...[truncated]" if len(raw) > limit else "")
+            else:
+                return f"Unsupported content type '{content_type}' at {normalized}."
+            return text or f"No readable text extracted from {normalized}."
+    except httpx.HTTPError as exc:
+        return f"Failed to fetch '{normalized}': {exc}. Try another source URL."
 
 
 def hacker_news(
@@ -117,6 +185,7 @@ def hacker_news(
 TOOLS_BY_NAME: dict[str, Callable[..., Any]] = {
     # "run_in_sandbox": run_in_sandbox,
     "search_web": search_web,
+    "fetch_url": fetch_url,
     "hacker_news": hacker_news,
 }
 
